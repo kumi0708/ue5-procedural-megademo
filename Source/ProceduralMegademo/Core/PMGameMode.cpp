@@ -58,6 +58,7 @@ void APMPlayerController::PlayerTick(float DeltaSeconds)
 {
 	Super::PlayerTick(DeltaSeconds);
 	if (!Director) { return; }
+	if (Director->IsWarming() && SelfTest && Director->GetWarmSeconds() > 1.0) { SelfTest->Loading(); }
 	if (Director->IsWarming()) { if (WasInputKeyJustPressed(EKeys::Escape)) { ConsoleCommand(TEXT("quit")); } return; }
 	if (SelfTest) { SelfTest->Tick(DeltaSeconds); }
 	FDemoClock& Clock = Director->Clock;

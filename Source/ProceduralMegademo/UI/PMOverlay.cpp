@@ -181,6 +181,7 @@ TSharedRef<SWidget> SPMOverlay::LoadingCard()
 					+ SOverlay::Slot().HAlign(HAlign_Left)[ SNew(SBox).WidthOverride_Lambda([this]() { return FOptionalSize(420.f * (Director.IsValid() ? Director->GetWarmth() : 0.f)); })[ SNew(SImage).Image(White()).ColorAndOpacity(Accent) ] ]
 				]
 			]
+			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0, 28, 0, 0)[ SNew(STextBlock).Text(FText::FromString(TEXT("初回の起動だけ、数分かかることがあります"))).Font(Face("Regular", 12)).ColorAndOpacity(Soft) ]
 		];
 }
 

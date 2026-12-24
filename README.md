@@ -28,7 +28,14 @@
 
 ## 起動
 
-このリポジトリに完成済みのアプリは含まれていません。下の「開発」の手順でビルドし、`Packaged\Windows\ProceduralMegademo.exe` を開きます。最初に短い準備画面が出ます。左上に常にFPSが出ます。
+1. [Releases](https://github.com/kumi0708/ue5-procedural-megademo/releases/latest) から `BeyondTheEditor-1.0.0-win64.zip` をダウンロードし、すべて展開します。
+2. `ProceduralMegademo.exe` を開きます。初回だけ、準備画面が数分続くことがあります(実測で約2分半、2回目以降は約3秒)。
+
+- **必要なもの:** Windows 10 / 11(64ビット)、DirectX 12(シェーダーモデル6)対応のGPU。動作を確認したのはWindows 11とRTX 2060です。
+- **警告が出たとき:** アプリに電子署名がないため、Windowsが警告を出すことがあります。
+- **起動しないとき:** Microsoftの [Visual C++ 再頒布可能パッケージ(x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe) を入れてください。
+
+左上に常にFPSが出ます。
 
 ## 操作
 
@@ -89,4 +96,6 @@ RTX 2060 / Core i7-9750H / 1080pの実測です(平均FPS / 下位1%)。
 
 ## ライセンス
 
-[MIT License](LICENSE) © 2026 shiraiAtu
+ソースコードは [MIT License](LICENSE) © 2026 shiraiAtu
+
+この作品はUnreal® Engineを使用しています。Unreal® は、米国およびその他の国におけるEpic Games, Inc.の商標または登録商標です。Unreal® Engine, Copyright 1998 – 2026, Epic Games, Inc. All rights reserved.

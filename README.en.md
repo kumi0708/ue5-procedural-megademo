@@ -26,9 +26,13 @@ Press G to watch the whale, a tower, the flagship and the gate grow from section
 
 All pictures are real screenshots of the app.
 
+## Download
+
+Get `BeyondTheEditor-1.0.0-win64.zip` from [Releases](https://github.com/kumi0708/ue5-procedural-megademo/releases/latest), extract everything and open `ProceduralMegademo.exe`. The first launch can prepare for a few minutes (about two and a half when measured; about 3 seconds afterwards). It needs 64-bit Windows 10 or 11 and a DirectX 12 GPU with Shader Model 6; it was tested on Windows 11 with an RTX 2060. The app is not code-signed, so Windows may show a warning. If it does not start, install the [Visual C++ Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+
 Controls: WASD and Q/E fly, right-drag looks around, wheel changes speed, Shift boosts, C toggles the camera, R returns to the director, Space pauses, F is slow motion, G shows how the shapes are made, M mutes, T shows technical data, H hides the interface, F11 toggles fullscreen, Esc quits.
 
-Requirements: Windows, UE 5.9, Visual Studio 2022 with C++. Run `Scripts\setup.ps1`, then `Scripts\run.ps1`. `Scripts\package.ps1` creates the standalone app in `Packaged\`. No prebuilt app is included in this repository.
+Requirements: Windows, UE 5.9, Visual Studio 2022 with C++. Run `Scripts\setup.ps1`, then `Scripts\run.ps1`. `Scripts\package.ps1` creates the standalone app in `Packaged\`.
 
 ## Techniques
 
@@ -46,4 +50,6 @@ RTX 2060, Core i7-9750H, 1080p: average 65 to 102 FPS at High and 118 to 156 FPS
 
 ## License
 
-[MIT License](LICENSE) © 2026 shiraiAtu
+Source code: [MIT License](LICENSE) © 2026 shiraiAtu
+
+This product uses Unreal® Engine. Unreal® is a trademark or registered trademark of Epic Games, Inc. in the United States of America and elsewhere. Unreal® Engine, Copyright 1998 – 2026, Epic Games, Inc. All rights reserved.

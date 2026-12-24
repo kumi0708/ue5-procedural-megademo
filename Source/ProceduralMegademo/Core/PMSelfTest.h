@@ -12,6 +12,8 @@ class FPMSelfTest
 {
 public:
 	FPMSelfTest(APMPlayerController* InPC, TSharedPtr<SPMOverlay> InUi);
+	void Loading() { if (!bSawLoading) { bSawLoading = true; Shot(TEXT("ui_loading.png")); } }   // one picture of the loading card
+	bool bSawLoading = false;
 	void Tick(float DeltaSeconds);
 private:
 	struct FStep { FString Name; TFunction<void()> Begin; float Wait; TFunction<bool()> Check; };
