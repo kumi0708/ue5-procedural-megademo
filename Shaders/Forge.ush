@@ -1,0 +1,51 @@
+#pragma once
+#include "/Project/Beyond.ush"
+#include "/Project/City.ush"
+
+// Generation mode: Q runs 0..5 through curves, wireframe, surface, material and motion. FPMGeneration::Along repeats PMAlong.
+// Kinds: 0 whale, 1 tower, 2 ship, 3 gate. Span is the length (or height) of the mesh.
+float PMAlong(float3 P, float Kind, float Span)
+{
+	return Kind < 0.5 ? 0.5 - P.x / Span : Kind < 1.5 ? P.z / Span : Kind < 2.5 ? 0.5 + P.x / Span : frac(atan2(P.y, P.z) / 6.2831853);
+}
+float PMFront(float Q, float Stage) { return (Q - Stage) * 1.16 - 0.04; }     // how far a stage has swept over the shape
+float PMGone(float Q) { return saturate((Q - 4.74) / 0.20); }                   // the end: everything becomes points
+float PMLeft(float3 P, float Along, float Span, float Q) { return PMFbm(P / Span * 24.0, 4) * 0.7 + Along * 0.6 - PMGone(Q) * 1.4 + 0.02; }
+
+float3 PMForgeLine(float Curve, float Along, float Phase, float Q, float Side, float T)
+{
+	float Edge = exp(-Side * Side * 3.5);
+	if (Curve > 0.5)
+	{
+		// Each section is drawn once around, one after the other; later the curves stay behind as faint ribs.
+		float Pen = (Q - Along * 0.78) / 0.20 - Phase, On = step(0.0, Pen);
+		float3 C = lerp(float3(0.10, 0.62, 1.0), float3(1.0, 0.62, 0.25), exp(-max(Pen, 0.0) * 5.0));
+		return C * Edge * On * (0.85 + 7.0 * exp(-max(Pen, 0.0) * 14.0)) * lerp(1.0, 0.45, smoothstep(1.2, 1.9, Q)) * (1.0 - smoothstep(2.0, 2.9, Q));
+	}
+	float F = PMFront(Q, 1.0) - Along + (Phase - 0.5) * 0.05, On = step(0.0, F);
+	float Fade = 1.0 - 0.80 * saturate((PMFront(Q, 2.0) - Along) * 6.0) - 0.20 * saturate((PMFront(Q, 3.0) - Along) * 6.0);
+	return (float3(0.12, 0.55, 0.95) * 0.34 + float3(0.6, 0.9, 1.0) * 3.0 * exp(-max(F, 0.0) * 26.0)) * Edge * On * Fade;
+}
+
+// Soft boxes of an imaginary studio, for everything that shines.
+float3 PMStudio(float3 R)
+{
+	float Top = smoothstep(0.55, 0.95, R.z), Strip = smoothstep(0.16, 0.05, abs(R.y - 0.55)) * smoothstep(0.75, 0.2, abs(R.z - 0.2)), Cold = smoothstep(0.5, 1.0, -R.x) * smoothstep(-0.2, 0.3, R.z);
+	return float3(0.90, 0.95, 1.0) * Top * 0.8 + float3(1.0, 0.86, 0.68) * Strip * 1.1 + float3(0.20, 0.45, 0.80) * Cold * 0.5 + float3(0.012, 0.018, 0.030);
+}
+float3 PMForgeBack(float3 D, float T)
+{
+	float H = D.z, G = exp(-abs(H + 0.02) * 5.0);
+	return float3(0.0025, 0.0045, 0.0085) + float3(0.010, 0.030, 0.052) * G + float3(0.02, 0.05, 0.09) * smoothstep(0.55, 0.85, PMFbm(D * 2.2 + T * 0.01, 4)) * 0.25;
+}
+float PMForgeGrid(float2 W, float Cell, float Dist)
+{
+	float2 G = abs(frac(W / Cell + 0.5) - 0.5) * Cell, L = max(fwidth(W), 0.5); return max(smoothstep(L.x * 1.6, 0.0, G.x), smoothstep(L.y * 1.6, 0.0, G.y));
+}
+float4 PMForgeFloor(float3 W, float3 Cam, float Q, float T)
+{
+	float R = length(W.xy), D = length(W - Cam), Fade = smoothstep(5200.0, 900.0, R);
+	float Line = PMForgeGrid(W.xy, 100.0, D) * 0.25 * smoothstep(3800.0, 1200.0, D) + PMForgeGrid(W.xy, 500.0, D);
+	float Pulse = exp(-pow((R - frac(Q) * 5200.0) / 130.0, 2.0)) * (1.0 - frac(Q));
+	return float4(PMForgeBack(normalize(W - Cam), T) + float3(0.02, 0.11, 0.18) * Line * Fade * (0.55 + 5.0 * Pulse), Fade);
+}

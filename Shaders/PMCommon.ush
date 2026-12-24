@@ -1,0 +1,59 @@
+#pragma once
+float PMHash11(float N) { return frac(sin(N * 12.9898) * 43758.5453); }
+float3 PMHash31(float N) { return frac(sin(float3(N * 12.9898, N * 78.233, N * 37.719)) * 43758.5453); }
+float PMHash33(float3 P) { P = frac(P * 0.1031); P += dot(P, P.zyx + 31.32); return frac((P.x + P.y) * P.z); }
+float PMNoise(float3 P)
+{
+	float3 I = floor(P), F = frac(P);
+	F = F * F * F * (F * (F * 6.0 - 15.0) + 10.0);
+	return lerp(
+		lerp(lerp(PMHash33(I), PMHash33(I + float3(1,0,0)), F.x), lerp(PMHash33(I + float3(0,1,0)), PMHash33(I + float3(1,1,0)), F.x), F.y),
+		lerp(lerp(PMHash33(I + float3(0,0,1)), PMHash33(I + float3(1,0,1)), F.x), lerp(PMHash33(I + float3(0,1,1)), PMHash33(I + float3(1,1,1)), F.x), F.y), F.z);
+}
+float PMFbm(float3 P, int Octaves)
+{
+	float S = 0.0, A = 0.5;
+	for (int I = 0; I < Octaves; ++I) {
+		S += A * PMNoise(P);
+		// Rotating between octaves hides the lattice of value noise.
+		P = float3(0.8 * P.y + 0.6 * P.z, -0.8 * P.x + 0.36 * P.y - 0.48 * P.z, -0.6 * P.x - 0.48 * P.y + 0.64 * P.z) * 2.03 + 17.17;
+		A *= 0.5;
+	}
+	return S;
+}
+// Iterated domain warping: thin bright filaments like sunlight focused by waves. Roughly 0..3.
+float PMCaustics(float2 P, float T)
+{
+	float2 Q = P * 0.0042, I = Q;
+	float C = 1.0;
+	for (int N = 0; N < 4; ++N)
+	{
+		float K = T * 0.55 * (1.0 - 3.5 / float(N + 1));
+		I = Q + float2(cos(K - I.x) + sin(K + I.y), sin(K - I.y) + cos(K + I.x));
+		C += 1.0 / length(float2(Q.x / (sin(I.x + K) * 200.0 + 1e-4), Q.y / (cos(I.y + K) * 200.0 + 1e-4)) + 1e-4) * 0.0025;
+	}
+	C = 1.17 - pow(abs(C / 4.0), 1.4);
+	return clamp(pow(abs(C), 8.0), 0.0, 3.0);
+}
+
+// Bright network along the borders of drifting cells: two layers multiplied, as real caustics fold over each other. 0..~2.
+float PMCell(float2 P, float T)
+{
+	float2 I = floor(P), F = frac(P);
+	float A = 8.0, B = 8.0;
+	for (int Y = -1; Y <= 1; ++Y) for (int X = -1; X <= 1; ++X)
+	{
+		float2 G = float2(X, Y);
+		float3 H = PMHash31(dot(I + G, float2(1.0, 57.0)));
+		float2 D = G + 0.5 + 0.42 * sin(T + H.xy * 6.2831853) - F;
+		float L = dot(D, D);
+		if (L < A) { B = A; A = L; } else if (L < B) { B = L; }
+	}
+	return sqrt(B) - sqrt(A);
+}
+float PMCausticWeb(float2 P, float T)
+{
+	P += 0.25 * float2(sin(P.y * 1.7 + T * 0.6), cos(P.x * 1.9 - T * 0.5));
+	float A = exp(-PMCell(P, T * 0.9) * 9.0), B = exp(-PMCell(P * 1.43 + 5.2, T * 1.15) * 7.0);
+	return A * 0.9 + B * 0.5 + A * B * 1.6;
+}

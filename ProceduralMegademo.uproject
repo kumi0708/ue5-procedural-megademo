@@ -1,0 +1,15 @@
+{
+	"FileVersion": 3,
+	"EngineAssociation": "5.9",
+	"Category": "",
+	"Description": "BEYOND THE EDITOR - a fully procedural realtime megademo",
+	"DisableEnginePluginsByDefault": true,
+	"Modules": [
+		{ "Name": "ProceduralMegademoEarly", "Type": "Runtime", "LoadingPhase": "PostConfigInit" },
+		{ "Name": "ProceduralMegademo", "Type": "Runtime", "LoadingPhase": "Default" },
+		{ "Name": "ProceduralMegademoEditor", "Type": "Editor", "LoadingPhase": "Default" }
+	],
+	"Plugins": [
+		{ "Name": "ProceduralMeshComponent", "Enabled": true }
+	]
+}

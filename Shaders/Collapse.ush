@@ -1,0 +1,104 @@
+#pragma once
+#include "/Project/City.ush"
+
+// ---- Baked rigid bodies: one column per body, 15 rows per second (FPMCollapse::Frames). ----
+void PMBody(Texture2D Pos, Texture2D Rot, float Column, float S, out float3 C, out float4 Q)
+{
+	float F = clamp(S, 0.0, 28.0) * 15.0; int A = int(F), I = int(Column + 0.5); float U = F - A;
+	float3 C0 = Pos.Load(int3(I, A, 0)).xyz, C1 = Pos.Load(int3(I, A + 1, 0)).xyz;
+	float4 Q0 = Rot.Load(int3(I, A, 0)), Q1 = Rot.Load(int3(I, A + 1, 0));
+	if (dot(C1 - C0, C1 - C0) > 9e6) { U = 0.0; }   // a car wraps around at the end of its lane
+	C = lerp(C0, C1, U); Q = normalize(lerp(Q0, dot(Q0, Q1) < 0.0 ? -Q1 : Q1, U));
+}
+// Neon boards keep sparking for a few seconds while they fall.
+float PMSpark(float3 W, float T, float Id)
+{
+	float Late = T - 30.0 - PMHit(W.xy), H = frac(Id * 17.3);
+	if (Late < 0.1) { return PMPower(W, T); }
+	return (H < 0.7 ? 1.0 : 0.0) * step(0.18 + 0.12 * Late, frac(sin(floor(T * 17.0 + H * 9.0) * 12.9898 + H * 78.2) * 43758.5453)) * smoothstep(3.0 + 5.0 * H, 1.0 + 3.0 * H, Late);
+}
+float3 PMTurn(float4 Q, float3 V) { return V + 2.0 * cross(Q.xyz, cross(Q.xyz, V) + Q.w * V); }
+
+// What a break shows: floor slabs, columns, dark rooms, and grey dust over everything. P is the place in the intact building.
+float3 PMWound(float3 P)
+{
+	float Z = frac(P.z / 360.0), Slab = step(Z, 0.11); float2 G = abs(frac(P.xy / 520.0) - 0.5) * 520.0;
+	float Post = step(min(G.x, G.y), 26.0), Grain = PMFbm(P * 0.03, 4);
+	float3 Room = lerp(0.035, 0.12, PMHash31(floor(P.z / 360.0) * 3.1 + floor((P.x + P.y) / 640.0) * 7.7)) * (0.5 + 0.5 * Z);
+	return lerp(Room, float3(0.30, 0.285, 0.26), max(Slab, Post * 0.8)) * (0.45 + 0.9 * Grain);
+}
+
+// ---- Dust. Noise is a tiling volume: x billows, y fine detail. ----
+static const float3 PMCore = float3(87800.0, 0.0, 15000.0);   // where the light struck
+float PMGlare(float S) { return 9.0 * exp(-max(S, 0.0) * 1.3) + 1.0 * smoothstep(0.0, 2.0, S) * (1.0 - 0.62 * smoothstep(7.5, 10.0, S) * smoothstep(19.0, 15.0, S)) + 1.6 * smoothstep(18.0, 27.0, S); }
+float PMDustTop(float2 P, float S)
+{
+	float Age = max(0.0, S - PMHit(P) - 3.4 * smoothstep(2000.0, 300.0, abs(P.y)));
+	return 9500.0 * (1.0 - exp(-Age / 2.4)) * lerp(1.0, 0.36, smoothstep(5.0, 15.0, Age));
+}
+float PMDust(Texture3D N, SamplerState NS, float3 P, float S, float Fine)
+{
+	float Top = PMDustTop(P.xy, S);
+	if (Top < 40.0) { return 0.0; }
+	float3 Flow = float3(260.0 * S, 0.0, -190.0 * S);
+	float2 Big = N.SampleLevel(NS, (P + Flow) / 21000.0, 0).xy, Small = N.SampleLevel(NS, (P + Flow * 2.3) / 5600.0, Fine).xy;
+	float H = Top * (0.40 + 1.05 * Big.x), Shape = 1.0 - P.z / max(H, 1.0);
+	return saturate(Shape * 2.2 + (Small.x - 0.62) * 1.7) * lerp(0.62, 1.0, saturate(Shape)) * lerp(1.0, 0.55, smoothstep(12.0, 22.0, S));
+}
+// Returns premultiplied colour and coverage. Far is the distance to the solid scene along the ray.
+float4 PMCollapseAir(Texture3D N, SamplerState NS, float3 Cam, float3 Ray, float Far, float S, float Jitter, int Steps)
+{
+	float4 Sum = float4(0, 0, 0, 1);
+	float3 Glow = 0.0;
+	float Glare = PMGlare(S);
+	// The shock front: a thin shell of light and torn mist around the place of impact.
+	{
+		float3 O = Cam - float3(PMCore.xy, 0.0); float R = max(0.0, S - 0.3) * 15500.0, B = dot(O, Ray), D = B * B - dot(O, O) + R * R;
+		if (R > 0.0 && D > 0.0)
+		{
+			float Q = sqrt(D);
+			for (int K = 0; K < 2; ++K)
+			{
+				float T = K ? -B + Q : -B - Q;
+				if (T > 0.0 && T < Far)
+				{
+					float3 P = Cam + Ray * T; float Graze = saturate(1.0 - abs(dot(normalize(P - float3(PMCore.xy, 0.0)), Ray)));
+					float Mist = N.SampleLevel(NS, P / 16000.0, 0).x;
+					Glow += lerp(float3(1.0, 0.55, 0.25), float3(0.55, 0.75, 1.0), Graze) * (0.05 + 1.3 * pow(Graze, 3.0)) * (0.3 + 1.2 * Mist) * exp(-S * 0.24) * smoothstep(0.0, 600.0, P.z) * exp(-P.z / 16000.0);
+				}
+			}
+		}
+	}
+	float Start = 40.0, End = min(Far, 115000.0);
+	const float Roof = 13500.0;
+	if (Cam.z > Roof) { if (Ray.z > -1e-3) { End = 0.0; } else { Start = (Roof - Cam.z) / Ray.z; } }
+	else if (Ray.z > 1e-4) { End = min(End, (Roof - Cam.z) / Ray.z); }
+	if (Cam.z > 0.0 && Ray.z < -1e-4) { End = min(End, -Cam.z / Ray.z); }
+	float3 Sun = float3(1.0, 0.50, 0.20) * 1.9 * Glare, Sky = float3(0.060, 0.062, 0.085) * (0.6 + 0.4 * saturate(S * 0.1));
+	float Mu = dot(Ray, normalize(PMCore + float3(0, 0, 4000.0) - Cam));
+	float Phase = 0.16 + 0.75 * pow(saturate(Mu), 6.0) + 1.3 * pow(saturate(Mu), 60.0);
+	[branch] if (End > Start)
+	{
+		float First = max(Start, 260.0), Ratio = pow(max(End / First, 1.0), 1.0 / Steps), T = First, Prev = Start;
+		for (int I = 0; I < Steps; ++I)
+		{
+			float Next = First * pow(Ratio, I + 1.0), At = lerp(Prev, Next, Jitter), Dt = Next - Prev; Prev = Next;
+			float3 P = Cam + Ray * At;
+			float D = PMDust(N, NS, P, S, clamp(log2(At * 0.00008) + 1.0, 0.0, 4.0));
+			// Inside the cloud the air near the eye stays thin and torn, so that the ruins show through as layers.
+			D *= lerp(0.05, 1.0, smoothstep(500.0, 9000.0, At));
+			[branch] if (D > 0.004)
+			{
+				float3 L = normalize(PMCore - P);
+				float Block = PMDust(N, NS, P + L * 1500.0, S, 1.0) + 0.7 * PMDust(N, NS, P + L * 4200.0 + float3(0, 0, 700), S, 2.0);
+				float Lit = exp(-Block * 2.1) + 0.10, Up = saturate(P.z / max(PMDustTop(P.xy, S), 1.0));
+				float3 C = Sun * Lit * Phase + Sky * (0.35 + 0.9 * Up);
+				float Hold = exp(-D * Dt / 1500.0);
+				Sum.rgb += Sum.a * (1.0 - Hold) * C * float3(1.0, 0.94, 0.86);
+				Sum.a *= Hold;
+				if (Sum.a < 0.012) { Sum.a = 0.0; break; }
+			}
+		}
+	}
+	return float4(Sum.rgb + Glow * lerp(Sum.a, 1.0, 0.25), 1.0 - Sum.a);
+}

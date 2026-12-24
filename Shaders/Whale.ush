@@ -1,0 +1,42 @@
+#pragma once
+// KEEP IN SYNC with FPMWhale::Deform (Source/ProceduralMegademo/Geometry/Whale.cpp).
+float3 PMWhaleDeform(float3 Rest, float4 Rig, float Time, float L)
+{
+	float3 Q = Rest / L;
+	float Side = Rig.a > 0.5 ? 1.0 : -1.0;
+	const float W = 1.45;
+	if (Rig.r > 0.25 && Rig.r < 0.75)
+	{
+		float Span = Rig.g;
+		float Flap = (0.20 * sin(Time * W * 0.5 + Side * 0.35) - 0.06) * Span * (0.6 + 0.7 * Span);
+		float Twist = 0.16 * sin(Time * W * 0.5 + 1.1 + Side * 0.35) * Span;
+		float3 Root = float3(0.17, Side * 0.066, -0.046);
+		float3 D = Q - Root;
+		float CF = cos(Flap), SF = sin(Flap), Y = D.y * Side;
+		D = float3(D.x, Side * (Y * CF - D.z * SF), Y * SF + D.z * CF);
+		float CT = cos(Twist), ST = sin(Twist);
+		D = float3(D.x * CT - D.z * ST, D.y, D.x * ST + D.z * CT);
+		Q = Root + D;
+	}
+	float S = 0.5 - Q.x;
+	float Env = 0.006 + 0.105 * S * S * S;
+	float DEnv = 0.315 * S * S;
+	float Phase = Time * W - S * 4.2;
+	float Bend = Env * sin(Phase);
+	float Slope = -(DEnv * sin(Phase) - Env * 4.2 * cos(Phase));
+	if (Rig.r > 0.75)
+	{
+		float Pitch = 0.30 * cos(Phase + 0.45);
+		float3 Hinge = float3(-0.44, 0, 0.014);
+		float3 D = Q - Hinge;
+		float C = cos(Pitch), Sn = sin(Pitch);
+		Q = Hinge + float3(D.x * C - D.z * Sn, D.y, D.x * Sn + D.z * C);
+		Q.z += -0.10 * Q.y * Q.y * 6.0 * sin(Phase);
+	}
+	float Inv = 1.0 / sqrt(1.0 + Slope * Slope);
+	float Z = Q.z;
+	Q.x -= Z * Slope * Inv;
+	Q.z = Z * Inv + Bend;
+	Q.y += 0.012 * sin(Time * 0.31 + S * 1.7) * (S - 0.35);
+	return Q * L;
+}

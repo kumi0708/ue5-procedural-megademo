@@ -1,0 +1,172 @@
+#pragma once
+#include "/Project/PMCommon.ush"
+#include "/Project/Whale.ush"
+
+// Normal of the deformed surface from two deformed neighbours; exact for any deformation, no hand-derived Jacobian.
+float3 PMWhaleNormal(float3 Rest, float4 Rig, float3 N, float3 T, float Time, float L)
+{
+	float3 B = cross(N, T);
+	float3 P = PMWhaleDeform(Rest, Rig, Time, L);
+	float3 DT = PMWhaleDeform(Rest + T * 2.0, Rig, Time, L) - P;
+	float3 DB = PMWhaleDeform(Rest + B * 2.0, Rig, Time, L) - P;
+	float3 R = normalize(cross(DT, DB));
+	return dot(R, N) < 0.0 ? -R : R;
+}
+
+// rgb colour, a roughness. Rest is the undeformed position, so the pattern sticks to the skin.
+// Distance in cm from the eye along the skin, squashed so the folds become almond-shaped.
+float PMEyeDistance(float3 Rest, float3 Eye) { float3 D = float3(Rest.x, abs(Rest.y), Rest.z) - Eye; return length(D * float3(0.62, 0.8, 1.0)); }
+
+// Creases of the lids: they run above and below the eye, wander, and break up instead of closing into rings.
+float PMLidFold(float3 Rest, float3 Eye, float D)
+{
+	float3 V = Rest - float3(Eye.x, Rest.y, Eye.z);
+	float Wander = PMFbm(Rest * 0.16, 3) * 9.0, Above = smoothstep(0.15, 0.75, abs(V.z) / max(length(V.xz), 0.1));
+	return pow(0.5 + 0.5 * cos((D + Wander) * 1.05), 5.0) * Above * smoothstep(19.0, 9.0, D) * smoothstep(0.30, 0.55, PMNoise(Rest * 0.21 + 4.0));
+}
+
+// Tilts N down the slope of a noise field; Strength is unitless.
+float3 PMBump(float3 P, float3 N, float Strength)
+{
+	const float E = 0.3; float H = PMFbm(P, 3);
+	float3 G = float3(PMFbm(P + float3(E,0,0), 3), PMFbm(P + float3(0,E,0), 3), PMFbm(P + float3(0,0,E), 3)) - H;
+	return normalize(N - (G - N * dot(G, N)) * Strength / E * 0.5);
+}
+
+// Height of the sand ripples: crests bend, fork and fade in and out across the floor.
+float PMRipple(float2 W)
+{
+	float2 Q = W + 38.0 * float2(PMNoise(float3(W * 0.007, 3.0)), PMNoise(float3(W * 0.007, 9.0)));
+	float Ph = Q.x * 0.21 + Q.y * 0.07 + PMNoise(float3(W * 0.018, 1.0)) * 4.0;
+	return pow(0.5 + 0.5 * sin(Ph), 1.6) * smoothstep(0.25, 0.65, PMNoise(float3(W * 0.0031, 5.0)));
+}
+float PMRockMask(float3 W, float3 N) { return smoothstep(0.10, 0.30, 1.0 - N.z + (PMFbm(W * 0.008, 3) - 0.45) * 0.35); }
+
+float4 PMSand(float3 W, float3 N, float Dist)
+{
+	float Rock = PMRockMask(W, N), Near = saturate(1.0 - Dist / 2200.0);
+	float Broad = PMFbm(W * 0.0021, 3), Mid = PMFbm(W * 0.019, 3);
+	float3 Sand = lerp(float3(0.135, 0.122, 0.092), float3(0.255, 0.232, 0.180), saturate(Broad * 1.3 - 0.12));
+	// Organic silt gathers in the troughs, shell fragments catch the eye up close.
+	Sand *= lerp(1.0, 0.66 + 0.5 * PMRipple(W.xy), saturate(1.0 - Dist / 5000.0)) * (0.80 + 0.45 * Mid);
+	Sand += Near * 0.10 * smoothstep(0.80, 0.92, PMNoise(W * 0.62)) + Near * 0.05 * (PMNoise(W * 1.9) - 0.5);
+	float3 Stone = lerp(float3(0.028, 0.034, 0.034), float3(0.085, 0.088, 0.078), PMFbm(W * float3(0.010, 0.010, 0.045), 4));
+	Stone = lerp(Stone, float3(0.052, 0.070, 0.030), smoothstep(0.52, 0.70, PMFbm(W * 0.013 + 7.0, 3)) * 0.7);
+	return float4(lerp(Sand, Stone, Rock), lerp(0.90, 0.78, Rock));
+}
+float3 PMSandNormal(float3 W, float3 N, float Dist)
+{
+	float Rock = PMRockMask(W, N), Fade = saturate(1.25 - Dist / 4200.0) * (1.0 - Rock);
+	float H = PMRipple(W.xy);
+	float3 G = float3(PMRipple(W.xy + float2(3, 0)) - H, PMRipple(W.xy + float2(0, 3)) - H, 0) * 1.05 * Fade;
+	N = normalize(N - G);
+	return PMBump(W * 0.03, N, lerp(0.16, 0.85, Rock));
+}
+
+float4 PMRock(float3 W, float3 N, float Tint)
+{
+	float Strata = PMFbm(W * float3(0.013, 0.013, 0.055), 4), Fine = PMFbm(W * 0.13, 3);
+	float3 C = lerp(float3(0.030, 0.034, 0.033), float3(0.120, 0.112, 0.094), Strata) * (0.6 + 0.8 * Fine);
+	// Algae film on top, pink crusts on the flanks, sand settled on flat ledges.
+	float Up = saturate(N.z);
+	C = lerp(C, float3(0.050, 0.082, 0.026), smoothstep(0.45, 0.72, Up * 0.55 + PMFbm(W * 0.035 + 3.0, 3) * 0.75) * 0.8);
+	C = lerp(C, lerp(float3(0.27, 0.075, 0.105), float3(0.29, 0.13, 0.045), step(0.5, Tint)), smoothstep(0.60, 0.72, PMFbm(W * 0.045 + Tint * 30.0, 4) + 0.10 * (1.0 - Up)) * 0.75);
+	C = lerp(C, float3(0.20, 0.18, 0.14), smoothstep(0.90, 0.99, Up) * smoothstep(0.42, 0.60, Fine) * 0.6);
+	return float4(C, 0.82);
+}
+
+float4 PMCoral(float3 L, float3 W, float3 N, float Tint)
+{
+	float K = Tint * 5.0;
+	float3 A = K < 1.0 ? float3(0.42, 0.13, 0.045) : K < 2.0 ? float3(0.36, 0.055, 0.115) : K < 3.0 ? float3(0.40, 0.27, 0.060) : K < 4.0 ? float3(0.20, 0.085, 0.29) : float3(0.27, 0.23, 0.17);
+	float Tip = smoothstep(20.0, 100.0, L.z + length(L.xy) * 0.4);
+	float Polyp = PMNoise(W * 0.85);
+	float3 C = lerp(A * 0.42, lerp(A, float3(0.60, 0.55, 0.46), 0.42), Tip) * (0.62 + 0.72 * Polyp);
+	return float4(C, 0.72);
+}
+
+float4 PMWhaleSkin(float3 Rest, float4 Rig, float2 UV, float3 Eye)
+{
+	if (UV.x > 1.5) { return float4(0.030, 0.020, 0.014, 0.05); }
+	float3 P = Rest * 0.01;
+	float Large = PMFbm(P * 0.9, 4), Fine = PMFbm(P * 9.0, 4), Speck = PMNoise(P * 34.0);
+	float3 Dark = lerp(float3(0.030, 0.040, 0.050), float3(0.085, 0.105, 0.120), Large);
+	float3 Pale = lerp(float3(0.42, 0.45, 0.44), float3(0.62, 0.64, 0.61), Fine);
+	float Belly = smoothstep(0.42, 0.62, Rig.b * 0.85 + (Large - 0.5) * 0.75);
+	if (Rig.r > 0.25) { Belly = smoothstep(0.35, 0.65, Rig.b * 0.9 + (Fine - 0.5) * 0.5); }
+	float3 C = lerp(Dark, Pale, Belly * 0.85);
+	C *= 0.62 + 0.55 * Fine + 0.25 * Speck;
+	// Dirt settles in the pleats and along the mouth: approximated from the ring angle.
+	if (Rig.r < 0.1) { C *= 1.0 - 0.45 * Rig.b * pow(0.5 + 0.5 * cos(UV.y * 6.2831853 * 44.0), 3.0) * smoothstep(0.60, 0.46, UV.x); }
+	// Old rake marks: thin, slightly bent, sparse.
+	float Scar = smoothstep(0.985, 1.0, 1.0 - abs(frac(P.x * 1.7 + P.z * 0.8 + PMNoise(P * 1.3) * 1.5) - 0.5)) * smoothstep(0.66, 0.74, PMNoise(P * 2.1 + 9.0));
+	C = lerp(C, float3(0.30, 0.33, 0.33), Scar * 0.5);
+	// Barnacles gather at the snout, the flipper edges and the fluke tips.
+	float Head = smoothstep(4.6, 6.6, P.x) * step(Rig.r, 0.1);
+	float Tips = Rig.r > 0.25 ? smoothstep(0.55, 1.0, Rig.r > 0.75 ? abs(Rig.g * 2.0 - 1.0) : Rig.g) : 0.0;
+	float Barnacle = 0.0;
+	[branch] if (Head + Tips > 0.01) { Barnacle = smoothstep(0.60, 0.70, PMFbm(P * 26.0, 4) * 0.62 + PMFbm(P * 5.0, 2) * 0.62) * saturate(Head * 0.9 + Tips * 0.7); }
+	C = lerp(C, float3(0.50, 0.47, 0.40), Barnacle);
+	// Folded lids: a dark wet rim and creases that fade outwards.
+	float D = PMEyeDistance(Rest, Eye);
+	[branch] if (D < 20.0) { C *= lerp(1.0, 0.16, smoothstep(9.5, 5.5, D)) * (1.0 - 0.45 * PMLidFold(Rest, Eye, D)); }
+	return float4(C, lerp(0.30 + 0.26 * Fine, 0.85, Barnacle));
+}
+
+float3 PMWhaleDetailNormal(float3 Rest, float3 N, float2 UV, float3 Eye, float Dist)
+{
+	if (UV.x > 1.5) { return N; }
+	float3 P = Rest * 0.085;
+	float E = 0.35, H = PMFbm(P, 3);
+	float3 G = float3(PMFbm(P + float3(E,0,0), 3), PMFbm(P + float3(0,E,0), 3), PMFbm(P + float3(0,0,E), 3)) - H;
+	N = normalize(N - (G - N * dot(G, N)) * 0.9);
+	[branch] if (Dist < 900.0) { N = normalize(lerp(PMBump(Rest * float3(0.55, 0.9, 0.9), N, 0.16), N, smoothstep(500.0, 900.0, Dist))); }   // fine skin grain up close, stretched along the body
+	float D = PMEyeDistance(Rest, Eye);
+	[branch] if (D > 20.0) { return N; }
+	float F = PMLidFold(Rest, Eye, D);
+	float3 S = float3(PMLidFold(Rest + float3(1, 0, 0), Eye, PMEyeDistance(Rest + float3(1, 0, 0), Eye)), 0, PMLidFold(Rest + float3(0, 0, 1), Eye, PMEyeDistance(Rest + float3(0, 0, 1), Eye))) - float3(F, 0, F);
+	float3 Away = normalize(float3(Rest.x - Eye.x, 0, Rest.z - Eye.z) + 1e-4);
+	// The lid swells slightly around the ball.
+	return normalize(N + S * 1.1 + Away * 0.45 * smoothstep(6.0, 8.0, D) * smoothstep(13.0, 9.0, D));
+}
+
+// The whale turns into light: a threshold that sweeps from tail to head. Positive = still solid.
+float PMDissolve(float3 Rest, float Dissolve)
+{
+	[branch] if (Dissolve < 0.0005) { return 1.0; }
+	float S = 0.5 - Rest.x / 1400.0;
+	return (1.35 - Dissolve * 1.75) - (S * 0.8 + PMFbm(Rest * 0.022, 3) * 0.30 + PMFbm(Rest * 0.11 + 40.0, 3) * 0.16);
+}
+
+// KEEP IN SYNC with FPMFish::Position (Source/ProceduralMegademo/Scenes/Fish.h).
+float3 PMFishCenter(float4 Seed, float Time, float3 Whale)
+{
+	float School = floor(Seed.x * 5.0);
+	float3 H = PMHash31(School + 3.0);
+	float Speed = (0.10 + 0.05 * H.x) * (H.y > 0.4 ? 1.0 : -1.0);
+	float A = Time * Speed + H.z * 6.2831853 + (Seed.y - 0.5) * 1.5;
+	float R = 1050.0 + 900.0 * H.x + 260.0 * sin(Time * 0.23 + School * 2.1 + Seed.y * 3.0);
+	float3 C = float3(cos(A) * R, sin(A) * R, -150.0 + 620.0 * (H.y - 0.35) + 150.0 * sin(A * 2.0 + Time * 0.17 + School));
+	float Tube = 60.0 + 200.0 * sqrt(Seed.z) * (0.75 + 0.25 * sin(Time * 0.4 + School));
+	float Roll = Seed.w * 6.2831853 + Time * (0.35 + 0.3 * Seed.z);
+	C += float3(cos(A) * cos(Roll), sin(A) * cos(Roll), sin(Roll)) * Tube;
+	C += 22.0 * sin(Time * (1.1 + Seed.w) + Seed.yzx * 40.0);
+	// Avoidance: pushed out of an ellipsoid that surrounds the whale, strongest close to it.
+	float3 E = C / float3(980.0, 560.0, 330.0);
+	float D = max(length(E), 0.05);
+	C *= 1.0 + 0.9 * exp(-D * D * 1.6) / D;
+	return C + Whale;
+}
+
+// Returns the new world position of a fish vertex. Local x is forward, z is up.
+float3 PMFishVertex(float3 V, float4 Seed, float Time, float3 Whale, out float3 Forward)
+{
+	float3 C = PMFishCenter(Seed, Time, Whale);
+	Forward = normalize(PMFishCenter(Seed, Time + 0.05, Whale) - C + float3(1e-3, 0, 0));
+	float3 Side = normalize(cross(float3(0, 0, 1), Forward));
+	float3 Up = cross(Forward, Side);
+	float Size = 0.65 + 0.8 * Seed.w * Seed.w;
+	float Tail = saturate(0.5 - V.x / 26.0);
+	V.y += sin(Time * (9.0 + 5.0 * Seed.z) - Tail * 3.4 + Seed.w * 50.0) * 3.2 * Tail * Tail;
+	return C + (Forward * V.x + Side * V.y + Up * V.z) * Size;
+}

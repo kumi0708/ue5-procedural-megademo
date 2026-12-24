@@ -1,0 +1,120 @@
+#pragma once
+#include "/Project/Beyond.ush"
+#include "/Project/Whale.ush"
+
+// Six memories circle one light, come apart into sparks and fall into it. FPMReturn repeats PMOrbit, PMPieces and the kinds:
+// 0 planet, 1 whale, 2 city, 3 broken tower, 4 ship, 5 gate; 6 is the disc of stars. Shapes are about 1000 units in radius.
+static const float PMOne = 7.4;      // the moment when only the light is left
+static const float PMRelicScale = 1.25;
+void PMOrbit(float Kind, float T, out float3 C, out float Yaw)
+{
+	float A = Kind * 1.0471976 + T * 0.17; Yaw = A + 1.5707963;
+	C = float3(float2(cos(A), sin(A)) * (4300.0 + 350.0 * sin(Kind * 2.4)), 650.0 * sin(Kind * 1.9 + 0.6));
+}
+float3 PMPieces(float F, float Z) { return float3(sin(F * 1.7), sin(F * 2.9 + 1.0), 0.6 * sin(F * 4.1 + 2.0)) * (60.0 + 260.0 * smoothstep(-950.0, 950.0, Z)); }
+// When the spark at this place lets go: the tail of the whale first, the roofs of the city first.
+float PMLeave(float3 P, float Kind)
+{
+	float A = Kind < 0.5 ? P.x / 620.0 : Kind < 1.5 ? P.x / 1000.0 : Kind < 3.5 ? -P.z / 950.0 : Kind < 4.5 ? P.x / 1000.0 : P.z / 950.0;
+	return 0.9 + 0.22 * Kind + 3.1 * saturate(0.5 + 0.42 * A + 0.9 * (PMFbm(P * 0.0055 + Kind * 7.0, 3) - 0.44));
+}
+float3 PMTint(float Kind, float H)
+{
+	if (Kind < 0.5) { return lerp(float3(0.10, 0.45, 1.0), float3(0.25, 1.0, 0.45), step(0.55, H)); }
+	if (Kind < 1.5) { return lerp(float3(0.05, 0.55, 1.0), float3(0.45, 1.0, 0.90), H); }
+	if (Kind < 2.5) { return lerp(float3(1.0, 0.55, 0.18), float3(0.95, 0.18, 0.75), step(0.7, H)); }
+	if (Kind < 3.5) { return lerp(float3(1.0, 0.30, 0.06), float3(1.0, 0.62, 0.22), H); }
+	if (Kind < 4.5) { return lerp(float3(0.55, 0.78, 1.0), float3(1.0, 0.55, 0.20), step(0.8, H)); }
+	if (Kind < 5.5) { return lerp(float3(0.42, 0.22, 1.0), float3(0.10, 0.75, 1.0), H); }
+	return PMStarColor(H, 0.5);
+}
+float PMSwell(float T) { return lerp(0.30, 1.0, smoothstep(1.5, PMOne, T)) + 2.6 * exp(-pow((T - PMOne - 0.12) * 3.2, 2.0)); }
+
+// A spark on its shape, then on its way in. K: 0 resting, 1 swallowed.
+float3 PMSpark(float3 P, float Kind, float4 Rig, float3 H, float T, out float K)
+{
+	float3 W;
+	if (Kind > 5.5)
+	{
+		float R = 700.0 + 7600.0 * pow(H.y, 0.75), Z = (H.x + frac(H.y * 37.0) + frac(H.z * 53.0) - 1.5) * 260.0;
+		K = smoothstep(3.4 + 2.0 * H.z, 6.4 + 0.9 * H.z, T);
+		float A = floor(H.x * 2.0) * 3.14159265 + log(R / 600.0) * 2.3 + (frac(H.x * 71.0) + frac(H.z * 91.0) - 1.0) * 1.0 + T * (0.10 + 260.0 / (R + 900.0)) + 3.4 * K * K;
+		R *= 1.0 - pow(K, 1.6);
+		return float3(cos(A) * R, sin(A) * R, Z * (1.0 - K));
+	}
+	float Go = PMLeave(P, Kind), Now = min(T, Go), Yaw; float3 C, Q = P;
+	K = saturate((T - Go) / 2.2);
+	if (abs(Kind - 1.0) < 0.5) { Q = PMWhaleDeform(P, Rig, Now, 2000.0); }
+	PMOrbit(Kind, Now, C, Yaw); W = C + float3(PMRotate(Q.xy, Yaw), Q.z) * PMRelicScale;
+	float R = length(W.xy), A = atan2(W.y, W.x) + 0.17 * (T - Now) * (1.0 - 0.5 * K) + (3.0 + 1.5 * H.x) * pow(K, 1.7);
+	R *= 1.0 - pow(K, 1.7 + 0.8 * H.y);
+	W = float3(cos(A) * R, sin(A) * R, W.z * pow(1.0 - K, 1.4));
+	return W + (H - 0.5) * 700.0 * sin(3.14159265 * K) * float3(1, 1, 0.7);
+}
+
+// ---- The solid part of a memory: lit only by the light in the middle. ----
+float3 PMRelic(float3 L, float3 W, float3 Cam, float3 N, float2 UV, float4 VC, float Kind, float T, out float Mask)
+{
+	float Left = PMLeave(L, Kind) - T; Mask = Left > 0.0 ? 1.0 : 0.0;
+	float3 V = normalize(W - Cam), D = normalize(-W); N = normalize(N); float Dist = length(W);
+	float3 Base = 0.05, Glow = 0.0; float Gloss = 40.0, Spec = 0.35;
+	if (Kind < 0.5)
+	{
+		float3 P = normalize(L), G; Base = PMPlanetColor(P, 1.0, G).rgb * 1.4; Base = lerp(Base, 0.75, 0.9 * PMCloudCover(P, T * 4.0, 1.0));
+	}
+	else if (Kind < 1.5)
+	{
+		float Mottle = PMFbm(L * 0.012, 4); Base = lerp(float3(0.030, 0.045, 0.065), float3(0.62, 0.64, 0.62), saturate(VC.b * 1.4 - 0.35 + (Mottle - 0.45) * 1.6)) * (0.6 + 0.8 * Mottle);
+		Glow = float3(0.05, 0.55, 1.0) * pow(0.5 + 0.5 * sin(L.x * 0.012 + T * 2.2), 10.0) * smoothstep(0.42, 0.62, PMFbm(L * float3(0.010, 0.030, 0.030), 4)) * 0.9;
+	}
+	else if (Kind < 3.5)
+	{
+		float3 G = float3(L.x + L.y, L.z, 0.0) / float3(17.0, 26.0, 1.0); float2 I = floor(G.xy), Q = frac(G.xy); float One = PMHash11(I.x * 1.7 + I.y * 31.0 + Kind * 5.0);
+		float Pane = step(0.18, Q.x) * step(Q.x, 0.82) * step(0.22, Q.y) * step(Q.y, 0.78), Far = saturate(max(fwidth(G.x), fwidth(G.y)) * 1.4 - 0.4);
+		Base = float3(0.060, 0.070, 0.085); Spec = 0.8;
+		Glow = lerp(float3(1.0, 0.62, 0.28), float3(0.45, 0.75, 1.0), step(0.75, frac(One * 17.0))) * lerp(Pane * step(One, 0.42) * (0.5 + One), 0.09, Far) * (Kind < 2.5 ? 2.6 : 0.5) * step(abs(N.z), 0.7);
+		if (Kind > 2.5) { Glow += float3(1.0, 0.22, 0.04) * (VC.b > 0.5 && VC.r < 0.5 ? 1.0 : 0.0) * (0.4 + 1.6 * pow(PMFbm(L * 0.03 + T * 0.2, 3) * 1.6, 3.0)); }
+	}
+	else
+	{
+		Base = PMPlating(Kind < 4.5 ? L * 15.0 : L * 20.0, UV, VC).rgb; Glow = PMHullGlow(Kind < 4.5 ? L * 15.0 : L * 20.0, UV, VC, T) * 0.6; Spec = 0.7;
+	}
+	float Power = PMSwell(T) * 3.4 * pow(4300.0 / max(Dist, 900.0), 1.2);
+	float3 Sun = float3(1.0, 0.74, 0.46) * Power, R = reflect(V, N);
+	float3 C = Base * (Sun * saturate(dot(N, D)) + float3(0.16, 0.22, 0.42) * (0.6 - 0.4 * N.z)) + Glow + Sun * Spec * pow(saturate(dot(R, D)), Gloss);
+	// The light catches every outline, the more the closer the shape is to letting go.
+	float Rim = pow(1.0 - saturate(-dot(V, N)), 3.0);
+	C += Rim * (PMTint(Kind, 0.4) * 0.35 + Sun * 0.30 * pow(saturate(dot(V, D)), 2.0));
+	float Edge = exp(-Left * 9.0);
+	return C + (PMTint(Kind, 0.6) * 1.5 + float3(1.0, 0.7, 0.4) * Edge) * Edge * 3.0;
+}
+
+// ---- The light. The last seconds are the first light of the Origin chapter, seen from the same place. ----
+float3 PMOneLight(float3 Cam, float3 Ray, float2 UV, float T)
+{
+	float Q = lerp(11.0, 1.0, smoothstep(PMOne + 0.2, 9.6, T)), Along = dot(-Cam, Ray), Off = length(-Cam - Ray * Along) / Q, End = smoothstep(PMOne, 9.4, T);
+	float3 Gold = float3(1.0, 0.72, 0.42), L = float3(1.0, 0.86, 0.66) * 14.0 * exp(-Off * Off / 260.0) + lerp(Gold, float3(0.35, 0.50, 1.0), End) * 5.0 / (14.0 + Off);
+	float2 D = normalize(UV + 1e-5);
+	float Rays = pow(PMNoise(float3(D * 5.0, T * 0.45)) * PMNoise(float3(D * 13.0, 4.0 - T * 0.3)) * 2.4, 2.2);
+	L += Gold * Rays * 22.0 / (22.0 + Off) * exp(-Off / 210.0) * (1.0 - End);
+	float2 S = UV * 1000.0; L += float3(0.55, 0.70, 1.0) * exp(-abs(S.y) * 0.8) * exp(-abs(S.x) / 150.0) * 0.6 * PMSwell(T) * (1.0 - End);
+	return L * PMSwell(T) * (1.0 - smoothstep(9.15, 9.9, T)) * smoothstep(1.0, 0.7, length(UV));
+}
+// Gas in the plane of the disc, drawn in with the stars, and the ring that the last spark sets off.
+float3 PMDisc(float3 W, float3 Cam, float T)
+{
+	float In = smoothstep(4.0, PMOne, T), S = 1.0 - 0.93 * In, R = length(W.xy), Rn = R / S;
+	float A = atan2(W.y, W.x) - T * 0.13 - 3.0 * In * In, Sp = A - log(Rn / 600.0 + 0.05) * 2.3;
+	float3 P = float3(PMRotate(W.xy / S, -T * 0.13 - 3.0 * In * In - 0.9 * log(Rn / 600.0 + 0.05)) * 0.00075, T * 0.05);
+	float Gas = smoothstep(0.34, 0.80, PMFbm(P + PMNoise(P * 1.7) * 0.9, 5)) * (0.35 + 0.65 * pow(0.5 + 0.5 * cos(2.0 * Sp), 2.0)) * smoothstep(8600.0, 2500.0, Rn) * smoothstep(150.0, 900.0, Rn);
+	float3 C = lerp(float3(1.0, 0.52, 0.22), float3(0.20, 0.24, 0.95), smoothstep(700.0, 5200.0, Rn)) * Gas * (0.55 + 1.6 * In) * (1.0 - smoothstep(PMOne - 0.4, PMOne + 0.1, T));
+	float U = T - PMOne, Front = 10500.0 * (1.0 - exp(-max(U, 0.0) * 1.5)), Thick = 90.0 + Front * 0.05;
+	C += float3(1.0, 0.70, 0.42) * exp(-pow((R - Front) / Thick, 2.0)) * step(0.0, U) * exp(-max(U, 0.0) * 2.6) * 1.3;
+	return C * smoothstep(0.02, 0.22, abs(normalize(W - Cam).z)) * smoothstep(0.0, 900.0, length(W - Cam));
+}
+float3 PMLastSky(float3 D, float T)
+{
+	float3 W = float3(PMNoise(D * 2.0), PMNoise(D * 2.0 + 9.0), PMNoise(D * 2.0 + 21.0)) - 0.5;
+	float Gas = smoothstep(0.40, 0.82, PMFbm(D * 2.7 + W * 1.8 + 3.0, 6));
+	return (PMSpace(D) * 1.3 + Gas * lerp(float3(0.03, 0.07, 0.20), float3(0.17, 0.05, 0.13), smoothstep(-0.2, 0.2, W.x + D.z * 0.3)) * 0.55) * (1.0 - smoothstep(6.6, 9.2, T));
+}

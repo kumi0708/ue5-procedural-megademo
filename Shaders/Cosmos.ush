@@ -1,0 +1,192 @@
+#pragma once
+#include "/Project/Life.ush"
+
+#define PM_TWIST 2.6
+#define PM_SPIN 0.055
+float2 PMRotate(float2 P, float A) { float S, C; sincos(A, S, C); return float2(P.x * C - P.y * S, P.x * S + P.y * C); }
+
+// How far the cloud has settled into a disc. 0 burst, 1 galaxy.
+float PMForm(float T, float H) { return smoothstep(3.6 + 2.4 * H, 9.5 + 3.0 * H, T); }
+
+// Every star is a function of its id and the time: burst from one point, then wound into two arms and a bulge.
+float3 PMStar(float2 Id, float T, out float Heat)
+{
+	float3 H = PMHash31(Id.x * 91.7 + Id.y * 313.1), G = PMHash31(Id.y * 57.3 + Id.x * 171.9 + 3.0);
+	bool Bulge = H.x < 0.24;
+	float R = Bulge ? 620.0 * pow(H.y, 1.5) : 330.0 + 2900.0 * pow(H.y, 0.8);
+	float Form = PMForm(T, H.z);
+	float A = floor(G.x * 2.0) * 3.14159265 + (G.y < 0.22 ? 1.4 : 0.0) + log(R / 250.0) * PM_TWIST;
+	A += (G.z + H.z - 1.0) * (Bulge ? 6.3 : lerp(1.5, 0.75, saturate(R / 3200.0)));
+	A += T * PM_SPIN - (1.0 - Form) * 3000.0 / (R + 500.0);
+	float Z = (frac(G.x * 37.0) + frac(G.y * 53.0) + frac(G.z * 71.0) - 1.5) * (Bulge ? 0.62 * R + 30.0 : 75.0);
+	float3 Disc = float3(cos(A) * R, sin(A) * R, Z);
+	float3 Burst = normalize(G - 0.5) * 2700.0 * pow(H.y, 0.45) * (1.0 - exp(-max(T - 1.6, 0.0) * 0.7));
+	Burst.xy = PMRotate(Burst.xy, T * 0.22);
+	Heat = Bulge ? 0.85 : saturate(0.75 - R / 3300.0) * 0.8 + 0.35 * step(0.86, frac(G.y * 91.0));
+	return lerp(Burst, Disc, Form);
+}
+
+float3 PMStarColor(float Heat, float H)
+{
+	float3 C = lerp(float3(0.28, 0.48, 1.0), float3(1.0, 0.62, 0.30), saturate(Heat));
+	return lerp(C, 1.0, 0.15 * H);
+}
+
+// Galaxy light and dust by ray marching. rgb premultiplied light, a coverage. Cam and Ray are relative to the centre.
+float4 PMNebula(float3 Cam, float3 Ray, float T, float Jitter, float3 Sun, float SunGlow, int Steps)
+{
+	const float Radius = 3700.0;
+	float Form = smoothstep(4.0, 11.5, T), Slab = lerp(Radius, 620.0, Form);
+	float B = dot(Cam, Ray), Disc = B * B - dot(Cam, Cam) + Radius * Radius;
+	float3 L = 0.0; float Tr = 1.0;
+	[branch] if (Disc > 0.0)
+	{
+		float N = max(-B - sqrt(Disc), 0.0), F = -B + sqrt(Disc);
+		float InvZ = 1.0 / (abs(Ray.z) < 1e-4 ? 1e-4 : Ray.z), Z0 = (-Slab - Cam.z) * InvZ, Z1 = (Slab - Cam.z) * InvZ;
+		N = max(N, min(Z0, Z1)); F = min(F, max(Z0, Z1));
+		float DS = (F - N) / Steps;
+		float Burst = 2300.0 * (1.0 - exp(-max(T - 1.6, 0.0) * 0.7)) + 1.0;
+		[branch] if (DS > 0.0) for (int I = 0; I < Steps; ++I)
+		{
+			float3 P = Cam + Ray * (N + DS * (I + Jitter));
+			float R = length(P.xy) + 1.0, D3 = length(P);
+			float3 Q = float3(PMRotate(P.xy, -T * PM_SPIN), P.z * 2.2);
+			float Ph = atan2(P.y, P.x) - T * PM_SPIN - log(R / 250.0) * PM_TWIST;
+			float Arm = pow(0.5 + 0.5 * cos(2.0 * Ph), 1.7), Lane = pow(0.5 + 0.5 * cos(2.0 * Ph + 0.95), 7.0);
+			float Thick = 85.0 + 120.0 * exp(-R / 700.0), V = exp(-P.z * P.z / (Thick * Thick));
+			float Edge = smoothstep(3500.0, 1700.0, R);
+			// Noise is only worth its cost where there is something to shape.
+			float Fog = 0.0;
+			[branch] if (V * Edge * Form > 0.01) { Fog = PMFbm(Q * 0.0024 + PMNoise(Q * 0.0011 + 5.0) * 1.7, 4); }
+			float Gas = V * Edge * (0.10 + 0.95 * Arm) * smoothstep(0.30, 0.66, Fog) * Form;
+			float Dust = V * Edge * Lane * smoothstep(0.36, 0.60, Fog) * smoothstep(250.0, 700.0, R) * Form;
+			float Nursery = 0.0;
+			[branch] if (Arm * Gas > 0.02) { Nursery = smoothstep(0.66, 0.80, PMNoise(Q * 0.0046 + 11.0)) * Arm * Gas * smoothstep(500.0, 1100.0, R); }
+			float Core = exp(-length(P * float3(1, 1, 1.7)) / 210.0) * Form;
+			// Before the disc: an expanding shell of hot gas.
+			float X = D3 / Burst, Plasma = 0.0;
+			[branch] if (Form < 0.995 && X < 1.6) { Plasma = exp(-X * X * 2.2) * pow(saturate(PMFbm(P * 0.0034 / (0.35 + Burst / 2300.0) - T * 0.05, 5) * 1.5), 7.0) * 2.0 * (1.0 - Form) * smoothstep(1.6, 2.4, T); }
+			float3 E = lerp(float3(0.17, 0.34, 1.0), float3(1.0, 0.60, 0.30), exp(-R / 800.0)) * Gas * 1.5;
+			E += float3(1.0, 0.16, 0.34) * Nursery * 5.0 + float3(1.0, 0.70, 0.40) * Core * 3.4;
+			[branch] if (Plasma > 0.0005) E += lerp(lerp(float3(0.62, 0.10, 0.62), float3(0.08, 0.34, 0.95), smoothstep(0.38, 0.62, PMNoise(P * 0.0011 + 3.0))), float3(1.0, 0.50, 0.20), exp(-X * X * 6.0)) * Plasma * (0.34 + 4.0 * exp(-max(T - 1.6, 0.0) * 1.8));
+			L += Tr * E * DS * 0.00115;
+			Tr *= exp(-(Dust * 0.0085 + Gas * 0.0007 + Plasma * 0.0008) * DS);
+		}
+	}
+	// First light, and later the star that the camera falls into: analytic glows that never alias.
+	float3 C = -Cam; float Along = dot(C, Ray), Off = length(C - Ray * Along) * (Along > 0.0 ? 1.0 : 1e3);
+	float First = smoothstep(0.1, 1.5, T) * exp(-max(T - 1.75, 0.0) * 1.1) * (1.0 + 6.0 * exp(-pow((T - 1.75) * 3.0, 2.0)));
+	L += First * (float3(1.0, 0.86, 0.66) * 14.0 * exp(-Off * Off / 260.0) + float3(0.35, 0.50, 1.0) * 5.0 / (14.0 + Off));
+	float3 S = Sun - Cam; Along = dot(S, Ray);
+	float Away = length(S - Ray * Along) * (Along > 0.0 ? 1.0 : 1e3), Dist = length(S);
+	L += SunGlow * (float3(1.0, 0.88, 0.68) * 22.0 * exp(-Away * Away / 420.0) + float3(1.0, 0.70, 0.42) * 0.045 * Dist / (Away + 0.012 * Dist) * saturate(900.0 / Dist));
+	return float4(L, 1.0 - Tr);
+}
+
+// Fixed sky of distant stars. D is a direction.
+float3 PMSpace(float3 D)
+{
+	float3 A = abs(D); float2 Uv; float Face;
+	if (A.x > A.y && A.x > A.z) { Uv = D.yz / A.x; Face = D.x > 0 ? 0 : 1; } else if (A.y > A.z) { Uv = D.xz / A.y; Face = D.y > 0 ? 2 : 3; } else { Uv = D.xy / A.z; Face = D.z > 0 ? 4 : 5; }
+	float3 L = 0.0;
+	for (int K = 0; K < 2; ++K)
+	{
+		float2 G = Uv * (K ? 120.0 : 46.0) + Face * 137.0, I = floor(G);
+		float3 H = PMHash31(dot(I, float2(1.0, 311.7)) + K * 71.0 + Face * 19.0);
+		// Most cells stay empty and the rest scatter widely, or the grid shows as rows of dots.
+		float3 E = PMHash31(PMHash33(float3(I + 0.5, Face * 7.0 + K * 3.0 + 0.5)) * 917.0);
+		float2 O = frac(G) - 0.5 - (E.xy - 0.5) * 0.84;
+		float M = pow(H.z, K ? 12.0 : 7.0) * step(E.z, K ? 0.55 : 0.34) * 1.25;
+		L += lerp(float3(0.6, 0.75, 1.0), float3(1.0, 0.82, 0.62), H.x) * M * exp(-dot(O, O) * (K ? 210.0 : 520.0)) * (K ? 1.4 : 5.0);
+	}
+	float Band = exp(-pow(dot(D, normalize(float3(0.3, -0.45, 0.84))) * 3.2, 2.0));
+	return L * (0.6 + Band) + float3(0.012, 0.016, 0.030) * Band * PMFbm(D * 5.0, 4) * 1.6;
+}
+
+// Planet. P is a unit direction, Age runs from molten (0) to living (1).
+float PMContinents(float3 P)
+{
+	float3 W = float3(PMNoise(P * 2.1), PMNoise(P * 2.1 + 9.0), PMNoise(P * 2.1 + 21.0)) - 0.5;
+	return PMFbm(P * 2.3 + W * 0.5 + 4.0, 6);
+}
+float PMCracks(float3 P) { float N = PMFbm(P * 7.0 + PMFbm(P * 3.0, 3) * 2.0, 4); return pow(saturate(1.0 - abs(N - 0.47) * 9.0), 2.0); }
+float4 PMPlanetColor(float3 P, float Age, out float3 Glow)
+{
+	float H = PMContinents(P), Fine = PMFbm(P * 26.0, 4);
+	float Sea = lerp(0.20, 0.485, smoothstep(0.30, 0.72, Age)), Cool = smoothstep(0.02, 0.42, Age + (Fine - 0.45) * 0.25);
+	float Molten = saturate(PMCracks(P) * 1.3 + (0.50 - H) * 3.2 * (1.0 - Cool));
+	Glow = (1.0 - Cool) * lerp(float3(0.55, 0.030, 0.004), float3(3.4, 0.85, 0.12), Molten * Molten) * Molten * 2.2;
+	float3 Rock = lerp(float3(0.022, 0.019, 0.018), float3(0.13, 0.095, 0.068), Fine);
+	float Wet = smoothstep(Sea + 0.006, Sea - 0.004, H), Lat = abs(P.z), Green = smoothstep(0.62, 0.95, Age + (Fine - 0.45) * 0.4);
+	float3 Land = lerp(Rock, lerp(float3(0.030, 0.070, 0.018), float3(0.17, 0.135, 0.065), smoothstep(0.10, 0.38, abs(Lat - 0.30) * 0.5 + (Fine - 0.3) * 0.6)), Green);
+	Land = lerp(Land, Rock * 1.6, smoothstep(0.58, 0.68, H));
+	float Ice = smoothstep(0.80, 0.86, Lat + (Fine - 0.45) * 0.16 + (H - 0.5) * 0.3) * smoothstep(0.55, 0.85, Age);
+	float3 Water = lerp(float3(0.004, 0.016, 0.040), float3(0.018, 0.105, 0.125), smoothstep(0.055, 0.0, Sea - H));
+	return float4(lerp(lerp(Land, Water, Wet), 0.72, Ice), lerp(0.88, 0.24, Wet * (1.0 - Ice)));
+}
+float3 PMPlanetNormal(float3 P, float3 N, float Age)
+{
+	float E = 0.004, H = PMContinents(P), Sea = lerp(0.20, 0.485, smoothstep(0.30, 0.72, Age));
+	float3 G = float3(max(PMContinents(P + float3(E,0,0)), Sea), max(PMContinents(P + float3(0,E,0)), Sea), max(PMContinents(P + float3(0,0,E)), Sea)) - max(H, Sea);
+	G /= E;
+	return normalize(N - (G - N * dot(G, N)) * 0.11);
+}
+float PMCloudCover(float3 P, float T, float Age)
+{
+	P.xy = PMRotate(P.xy, T * 0.012);
+	float3 W = float3(PMFbm(P * 2.4 + 3.0, 3), PMFbm(P * 2.4 + 13.0, 3), PMFbm(P * 2.4 + 23.0, 3)) - 0.45;
+	float N = PMFbm(P * float3(3.6, 3.6, 6.4) + W * 1.7, 6);
+	return smoothstep(0.47, 0.68, N) * smoothstep(0.35, 0.80, Age);
+}
+// Thin shell seen from outside, integrated along the view ray by its closest approach to the centre.
+float3 PMAir(float3 Cam, float3 Ray, float3 Sun, float R, float Age)
+{
+	float Along = -dot(Cam, Ray); float3 Near = Cam + Ray * Along; float B = length(Near);
+	float Hit = Along - sqrt(max(R * R - B * B, 0.0));
+	float3 N = normalize(B < R ? Cam + Ray * Hit : Near);
+	float Day = smoothstep(-0.28, 0.45, dot(N, Sun));
+	float Limb = B < R ? 0.012 + 0.75 * pow(B / R, 11.0) : exp(-(B - R) / (R * 0.020));
+	float3 C = lerp(float3(1.0, 0.40, 0.16), float3(0.20, 0.50, 1.0), smoothstep(-0.10, 0.35, dot(N, Sun)));
+	return lerp(float3(0.9, 0.22, 0.05) * 0.25, C, smoothstep(0.15, 0.6, Age)) * Limb * Day * 1.35;
+}
+
+// Land. W in cm, Life 0..1 is how far the green has spread.
+float4 PMLand(float3 W, float3 N, float Dist, float T, float Start, float Rise)
+{
+	float3 P = W * 0.01; P.z /= max(Rise, 0.05);
+	float Slope = 1.0 - N.z, Broad = PMFbm(P * 0.0085, 4), Mid = PMFbm(P * 0.09, 4), Near = saturate(1.0 - Dist / 26000.0);
+	float Fine = 0.45; [branch] if (Near > 0.0) { Fine = lerp(0.45, 0.5 * PMFbm(P * 0.55, 3) + 0.5 * PMFbm(P * 3.1, 3), Near); Fine = saturate((Fine - 0.45) * 2.2 + 0.45); }
+	float3 Rock = lerp(float3(0.060, 0.055, 0.050), float3(0.200, 0.180, 0.155), PMFbm(P * float3(0.018, 0.018, 0.16) + Broad, 4)) * (0.65 + 0.75 * Mid);
+	float3 Soil = lerp(float3(0.085, 0.060, 0.038), float3(0.150, 0.115, 0.075), Mid);
+	float3 Grass = lerp(float3(0.030, 0.062, 0.012), float3(0.110, 0.125, 0.030), saturate(Broad * 1.7 - 0.35)) * (0.55 + 0.9 * Mid) * (0.45 + 1.2 * Fine);
+	float Green = smoothstep(Start, Start + 2.2, T + (Mid - 0.45) * 2.5);
+	float3 C = lerp(Soil, Grass, Green * smoothstep(0.40, 0.26, Slope + (Mid - 0.45) * 0.25));
+	C = lerp(C, Rock, smoothstep(0.24, 0.42, Slope + (Mid - 0.45) * 0.22));
+	float Snow = smoothstep(330.0, 430.0, P.z + (Broad - 0.45) * 260.0) * smoothstep(0.62, 0.40, Slope);
+	C = lerp(C, 0.74, Snow);
+	float Beach = smoothstep(5.0, 2.0, P.z + (Mid - 0.45) * 4.0) * smoothstep(0.30, 0.12, Slope);
+	float3 Sand = lerp(float3(0.30, 0.25, 0.17), float3(0.42, 0.36, 0.26), Fine) * lerp(0.45, 1.0, smoothstep(0.0, 1.4, P.z));
+	C = lerp(C, Sand, Beach);
+	return float4(C, lerp(lerp(0.92, 0.55, Snow), lerp(0.35, 0.9, smoothstep(0.0, 1.4, P.z)), Beach));
+}
+float3 PMSeaNormal(float2 P, float T, float Dist)
+{
+	float2 G = 0.0; float A = 1.0, F = 0.0016;
+	float Fade = saturate(1.0 - Dist / 260000.0);
+	for (int I = 0; I < 6; ++I)
+	{
+		float2 D = normalize(PMHash31(I * 7.0 + 2.0).xy - float2(0.2, 0.5));
+		float Ph = dot(P, D) * F + T * sqrt(F * 980.0) + PMNoise(float3(P * F * 0.35, I * 5.0)) * 5.0;
+		G += D * cos(Ph) * A * 0.085; F *= 2.1; A *= 0.86 * lerp(0.55, 1.0, Fade);
+	}
+	return normalize(float3(-G * lerp(0.35, 1.0, Fade), 1.0));
+}
+float PMCloudDensity(float3 W, float T)
+{
+	float H = saturate((W.z - 90000.0) / 80000.0);
+	float3 P = W * 0.0000145 + float3(T * 0.012, 0, 0);
+	float Shape = PMFbm(P, 4) - 0.535 + 0.10 * PMNoise(P * 0.31 + 7.0);
+	float D = Shape - 0.34 * H * H - 0.20 * saturate(1.0 - H * 7.0);
+	[branch] if (D > -0.04) { D -= 0.085 * PMFbm(P * 9.0, 3); }
+	return saturate(D * 2.2);
+}

@@ -1,0 +1,197 @@
+#pragma once
+#include "/Project/Life.ush"
+
+// The lights come on in a wave that spreads from below the first camera position.
+// After 30 s of city time the shock of the next chapter takes the lights out as it passes. PMHit is FPMCollapse::Hit.
+float PMHit(float2 P) { return 0.3 + length(P - float2(87800.0, 0.0)) / 15500.0; }
+float PMPower(float3 W, float T)
+{
+	float On = smoothstep(0.0, 1.0, (T * 30000.0 - length(W.xy - float2(-72000.0, 0.0))) / 9000.0);
+	[branch] if (T > 30.0)
+	{
+		float Late = T - 30.0 - PMHit(W.xy);
+		On *= Late > 0.25 ? 0.0 : Late > -0.7 ? step(0.45, frac(sin(floor(T * 22.0) * 12.9898 + floor(W.x / 3400.0) * 78.233 + floor(W.y / 3000.0) * 37.7) * 43758.5453)) : 1.0;
+	}
+	return On;
+}
+float PMHash21(float2 P) { return PMHash33(float3(P * 1.37 + 0.5, 7.7)); }
+float3 PMNeon(float H) { return saturate(abs(frac(H + float3(0.0, 0.667, 0.333)) * 6.0 - 3.0) - 1.0); }
+float3 PMLampTint(float H) { return H < 0.45 ? float3(1.0, 0.66, 0.34) : H < 0.75 ? float3(1.0, 0.88, 0.70) : float3(0.55, 0.80, 1.0); }
+
+// One lit window seen as a room: the view ray is intersected with the box behind the glass. O and Cell in cm, D points inwards.
+float3 PMRoom(float2 O, float2 Cell, float3 D, float H)
+{
+	const float Deep = 460.0;
+	D.x = abs(D.x) < 1e-3 ? 1e-3 : D.x; D.y = abs(D.y) < 1e-3 ? 1e-3 : D.y; D.z = max(D.z, 1e-3);
+	float2 Tw = (Cell * step(0.0, D.xy) - O) / D.xy; float Tz = Deep / D.z, T = min(min(Tw.x, Tw.y), Tz);
+	float3 P = float3(O, 0.0) + D * T;
+	float Fall = 1.0 / (1.0 + P.z * P.z * 0.000006);
+	if (T == Tz) { float2 Q = floor(float2(P.x / 62.0, P.y / 95.0)); return (0.30 + 0.5 * step(0.62, PMHash21(Q + H * 91.0)) * step(P.y, 230.0)) * lerp(1.0, PMHash31(dot(Q, float2(3.1, 7.7)) + H * 13.0), 0.35) * Fall; }
+	if (T == Tw.y) { return D.y > 0.0 ? 0.55 + 2.6 * step(abs(frac(P.x / Cell.x) - 0.5), 0.10) * step(abs(frac(P.z / 230.0) - 0.5), 0.32) : 0.16; }
+	return 0.42 * Fall;
+}
+
+// A shop: shelves of goods against the back wall, a bright strip under the ceiling, each unit with its own colour.
+float3 PMShop(float2 O, float2 Cell, float3 D, float H)
+{
+	const float Deep = 420.0;
+	D.x = abs(D.x) < 1e-3 ? 1e-3 : D.x; D.y = abs(D.y) < 1e-3 ? 1e-3 : D.y; D.z = max(D.z, 1e-3);
+	float2 Tw = (Cell * step(0.0, D.xy) - O) / D.xy; float Tz = Deep / D.z, T = min(min(Tw.x, Tw.y), Tz);
+	float3 P = float3(O, 0.0) + D * T, Tone = lerp(float3(1.0, 0.80, 0.58), PMNeon(H * 7.0), 0.30 + 0.35 * step(0.7, frac(H * 19.0)));
+	float Shelf = frac(P.y / 78.0);
+	if (T == Tz) { float2 Q = float2(floor(P.x / 26.0), floor(P.y / 78.0)); float3 G = PMHash31(dot(Q, float2(5.3, 11.9)) + H * 71.0); float Item = step(Shelf, 0.35 + 0.5 * G.x) * step(0.12, frac(P.x / 26.0)) * step(P.y, 320.0); return Tone * (0.10 + 0.10 * step(0.93, Shelf)) + Item * lerp(Tone, G, 0.65) * 0.42; }
+	if (T == Tw.y) { return D.y > 0.0 ? Tone * (0.25 + 3.0 * step(abs(frac(P.z / 140.0) - 0.5), 0.09)) : Tone * 0.10; }
+	return Tone * (0.16 + 0.10 * step(0.90, Shelf));
+}
+
+// Uv in cm around and up the building. Part: r trim, g shopfront or beacon, b crown line. V is the ray from the camera.
+float4 PMFacade(float2 Uv, float3 N, float3 V, float3 Part, float Id, float Dist, float Power, float T)
+{
+	if (Part.r > 0.5)
+	{
+		float Beacon = Part.g > 0.5 ? 14.0 * pow(0.5 + 0.5 * sin(T * 2.6 + Id * 40.0), 6.0) : 0.0;
+		return float4((float3(1.0, 0.06, 0.03) * Beacon + PMNeon(Id * 5.3) * Part.b * 5.0 * step(0.45, frac(Id * 17.0))) * Power, 0.0);
+	}
+	if (abs(N.z) > 0.6) { return 0.0; }
+	bool Shop = Part.g > 0.5;
+	float Style = frac(Id * 7.13);
+	float2 Cell = Shop ? float2(620.0, 470.0) : float2(Style < 0.4 ? 240.0 : Style < 0.75 ? 330.0 : 480.0, 360.0);
+	float2 C = floor(Uv / Cell), F = frac(Uv / Cell);
+	float Floor = PMHash21(float2(C.y, Id * 311.0)), Cellular = PMHash21(C + Id * 173.0);
+	float Lit = Shop ? (0.35 + 0.9 * frac(Cellular * 9.0)) * step(Cellular, 0.74) : step(Cellular, lerp(0.10, 0.62, Floor * Floor) * lerp(0.6, 1.25, frac(Id * 3.7)));
+	float2 Rim = Shop ? float2(0.03, 0.10) : float2(0.07, 0.13);
+	float Pane = step(Rim.x, F.x) * step(F.x, 1.0 - Rim.x) * step(Rim.y, F.y) * step(F.y, 1.0 - Rim.y);
+	// Mullions, and blinds drawn to a different height behind each window.
+	Pane *= 1.0 - 0.85 * step(abs(F.x - 0.5), Shop ? 0.006 : 0.012) - 0.0;
+	float Blind = Shop ? 0.0 : step(1.0 - 0.75 * frac(Cellular * 37.0) * step(0.45, frac(Cellular * 13.0)), F.y);
+	float Level = Shop ? 1.0 : 0.16 + 1.25 * pow(frac(Cellular * 53.0), 2.2);
+	float3 Along = float3(-N.y, N.x, 0.0); Along /= max(length(Along), 1e-3);
+	float3 Tint = Shop ? 1.0 : PMLampTint(frac(Floor * 5.0 + 0.35 * step(0.8, Cellular * 3.0)));
+	float3 Room = Dist < 26000.0 ? (Shop ? PMShop(F * Cell, Cell, float3(dot(V, Along), V.z, -dot(V, N)), Cellular) : PMRoom(F * Cell, Cell, float3(dot(V, Along), V.z, -dot(V, N)), Cellular)) : 0.42;
+	Room = lerp(Room, 0.30 + 0.10 * step(0.5, frac(F.y * 24.0)), Blind) * Level;
+	Room = lerp(Room, 0.36 * Level, smoothstep(14000.0, 26000.0, Dist));
+	// Below a few pixels per window, hand over to the average so the skyline does not sparkle.
+	float Tiny = smoothstep(1.2, 3.5, Dist * 0.00115 / (Cell.x * max(0.12, -dot(V, N)) * 0.45));
+	float3 Detail = Tint * Room * Lit * Pane, Mean = float3(0.95, 0.78, 0.60) * 0.42 * 0.24 * (0.5 + Floor);
+	return float4(lerp(Detail, Mean, Tiny) * (Shop ? 2.3 : 2.4) * Power, Pane);
+}
+
+// ---- Street. The layout constants are those of FPMCity. ----
+float PMGap(float X) { return abs(frac(X / 11800.0 + 0.5) - 0.5) * 11800.0; }   // distance to the nearest cross street axis
+float PMBand(float X, float Half, float Soft) { return smoothstep(Half + Soft, Half - Soft, abs(X)); }
+float PMMarking(float2 W, float Soft)
+{
+	float Gx = PMGap(W.x), Ay = abs(W.y), M = 0.0;
+	if (Ay < 1350.0)
+	{
+		if (Gx > 1500.0)
+		{
+			float Dash = step(frac(W.x / 1000.0), 0.45);
+			M = max(max(PMBand(Ay - 625.0, 8.0, Soft), PMBand(Ay - 975.0, 8.0, Soft)) * Dash, PMBand(Ay - 235.0, 8.0, Soft));
+		}
+		M = max(M, PMBand(Gx - 1120.0, 200.0, Soft) * step(frac(W.y / 95.0), 0.5));          // crossing over the avenue
+		M = max(M, PMBand(Gx - 1430.0, 18.0, Soft));
+	}
+	else if (Ay > 1700.0 && Gx < 800.0)
+	{
+		M = PMBand(Gx, 7.0, Soft) * step(frac(W.y / 900.0), 0.5) * step(2350.0, Ay);
+		M = max(M, PMBand(Ay - 1950.0, 170.0, Soft) * step(frac(W.x / 95.0), 0.5) * step(Gx, 540.0));
+	}
+	return M;
+}
+float PMPuddle(float2 W) { return smoothstep(0.44, 0.60, PMFbm(float3(W * 0.0034, 2.0), 5)); }
+float4 PMStreet(float3 W, float Dist, float Walk)
+{
+	float Grain = PMFbm(W * 0.11, 3), Patch = PMFbm(W * 0.0017 + 9.0, 3), Pool = PMPuddle(W.xy);
+	float3 C = lerp(0.010, 0.030, Grain) * lerp(0.7, 1.5, Patch);
+	float M = PMMarking(W.xy, 1.5 + Dist * 0.0012) * (1.0 - Walk) * saturate(1.35 - 1.3 * PMFbm(W * 0.021, 3));
+	C = lerp(C, float3(0.40, 0.40, 0.37), M * 0.75);
+	float2 Tile = abs(frac(W.xy / 60.0) - 0.5);
+	C = lerp(C, float3(0.060, 0.058, 0.056) * (0.6 + 0.8 * Grain) * lerp(1.0, 0.45, step(0.47, max(Tile.x, Tile.y)) * saturate(1.0 - Dist / 4000.0)), Walk);
+	return float4(C * lerp(1.0, 0.55, Pool), lerp(lerp(0.20, 0.34, Grain) + 0.06 * Walk, 0.035, Pool));
+}
+// Rings from drops, two cells deep, plus the grain of the asphalt where no water stands.
+float2 PMDrops(float2 P, float T)
+{
+	float2 S = 0.0;
+	for (int K = 0; K < 2; ++K)
+	{
+		float2 Q = P / (K ? 23.0 : 37.0) + K * 17.3, I = floor(Q), F = frac(Q) - 0.5;
+		float H = PMHash21(I), Ph = T * (0.9 + 0.5 * H) + H * 9.0, Age = frac(Ph);
+		float2 O = F - (PMHash31(H * 57.0 + floor(Ph)).xy - 0.5) * 0.4; float R = length(O) + 1e-3;
+		float X = (R - Age * 0.42) * 34.0;
+		S += O / R * sin(X) * exp(-X * X * 0.10) * (1.0 - Age) * step(R, 0.5);
+	}
+	return S;
+}
+float3 PMStreetNormal(float3 W, float Dist, float T)
+{
+	float Pool = PMPuddle(W.xy), Near = saturate(1.0 - Dist / 3200.0);
+	float2 S = 0.0;
+	[branch] if (Dist < 9000.0) { float E = 1.2, H = PMNoise(W * 0.23); S = float2(PMNoise((W + float3(E,0,0)) * 0.23) - H, PMNoise((W + float3(0,E,0)) * 0.23) - H) * 0.30 * (1.0 - Pool) * saturate(1.0 - Dist / 9000.0); }
+	[branch] if (Near > 0.0) { S += PMDrops(W.xy, T) * 0.13 * Near * lerp(0.35, 1.0, Pool); }
+	return normalize(float3(-S, 1.0));
+}
+
+// Invented script: every cell is a handful of strokes on a 5x5 frame. Resembles writing, says nothing.
+float PMGlyph(float2 F, float H)
+{
+	F = (F - 0.5) * 1.25 + 0.5;
+	if (any(abs(F - 0.5) > 0.5)) { return 0.0; }
+	float M = 0.0;
+	for (int I = 0; I < 5; ++I)
+	{
+		float3 R = PMHash31(H * 91.0 + I * 7.3);
+		float2 P = I & 1 ? F.yx : F; float At = (floor(R.x * 5.0) + 0.5) / 5.0, Lo = R.y * 0.45, Hi = 0.55 + R.z * 0.45;
+		M = max(M, step(abs(P.x - At), 0.055) * step(Lo, P.y) * step(P.y, Hi));
+	}
+	return M;
+}
+// P is the position on the board 0..1, Size in metres.
+float3 PMSign(float2 P, float2 Size, float Id, float T)
+{
+	float Hue = frac(Id * 5.77), Kind = frac(Id * 23.1);
+	float3 A = PMNeon(Hue < 0.5 ? 0.93 + Hue * 0.22 : 0.48 + (Hue - 0.5) * 0.36), B = PMNeon(frac(Hue + 0.45));
+	float2 M = P * Size, E = min(M, Size - M); float Edge = min(E.x, E.y);
+	float Flicker = frac(Id * 71.0) > 0.88 ? step(0.25, PMHash11(floor(T * 14.0) + Id * 50.0)) : 1.0;
+	float Border = smoothstep(0.05, 0.10, Edge) * smoothstep(0.24, 0.18, Edge);
+	float3 C;
+	if (Size.x > 4.5 && Kind > 0.35)
+	{
+		// A screen: moving bands and discs behind a line of glyphs, on a visible LED raster.
+		float2 Q = (P - 0.5) * float2(Size.x / Size.y, 1.0);
+		float R = length(Q - 0.28 * float2(sin(T * 0.7 + Id * 9.0), cos(T * 0.9 + Id * 5.0)));
+		float Wave = 0.5 + 0.5 * sin(Q.x * 7.0 + sin(Q.y * 5.0 + T * 1.3) * 2.0 - T * 1.7 + Id * 30.0);
+		C = lerp(A * 0.35, B, Wave * Wave) * 0.8 + A * exp(-abs(R - 0.22 - 0.05 * sin(T * 2.0)) * 30.0) * 2.0;
+		float2 G = float2(P.x * Size.x / 1.5 + T * 0.35, (P.y - 0.10) * Size.y / 1.6);
+		if (G.y > 0.0 && G.y < 1.0) { C = lerp(C * 0.25, float3(1.0, 0.97, 0.92) * 2.4, PMGlyph(frac(G), PMHash11(floor(G.x) + Id * 77.0))); }
+	}
+	else
+	{
+		float Cell = min(min(Size.x, Size.y) * 0.80, 2.4); float2 N = max(floor((Size - 0.5) / Cell), 1.0), G = (M - (Size - N * Cell) * 0.5) / Cell;
+		float On = all(G > 0.0) && all(G < N) ? PMGlyph(frac(G), PMHash21(floor(G) + Id * 131.0)) : 0.0;
+		bool Solid = Kind < 0.16;
+		C = Solid ? lerp(A * 1.1, float3(1.0, 0.96, 0.9) * 2.6, On) : A * On * 3.4 + B * Border * 2.4 + A * 0.05;
+	}
+	return C * Flicker;
+}
+
+// A star falls behind the landmark during the last seconds of the city and strikes at 30 s.
+float3 PMStar(float3 Cam, float3 D, float T)
+{
+	float Left = 30.0 - T, After = max(-Left, 0.0);
+	float3 P = Left > 0.0 ? float3(87800.0 + 5200.0 * Left, 9000.0 * Left, 30000.0 + 14000.0 * Left) : float3(87800.0, 0.0, 9000.0);
+	float C = saturate(dot(D, normalize(P - Cam))), Near = smoothstep(9.0, 0.0, Left);
+	float3 Falling = float3(1.0, 0.80, 0.55) * (pow(C, 90000.0) * 60.0 + pow(C, 2500.0) * 1.4 + pow(C, 60.0) * 0.12) * Near;
+	float3 Burning = float3(1.0, 0.52, 0.22) * (pow(C, 700.0) * 3.0 + pow(C, 40.0) * 0.75 + pow(C, 6.0) * 0.16) * (9.0 * exp(-After * 1.3) + 0.8 + 1.4 * smoothstep(20.0, 29.0, After));
+	return Left > 0.0 ? Falling : Burning;
+}
+
+float3 PMCitySky(float3 D, float T)
+{
+	float Up = saturate(D.z), Glow = exp(-Up * 5.5);
+	float2 P = D.xy / (Up + 0.16);
+	float N = PMFbm(float3(P * 0.9 + T * 0.012, T * 0.02), 5);
+	float3 C = lerp(float3(0.016, 0.022, 0.048), float3(0.200, 0.100, 0.150), Glow);
+	return C * (0.45 + 1.5 * smoothstep(0.30, 0.68, N)) + float3(0.05, 0.028, 0.020) * exp(-Up * 16.0);
+}
